@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-usepdfmaker",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "description": "n8n community node for UsePDFMaker — PDF conversion API",
   "keywords": [
     "n8n-community-node-package",
@@ -26,8 +26,9 @@
   ],
   "main": "index.js",
   "scripts": {
-    "build": "tsc && cp -r nodes/UsePdfMaker/usepdfmaker.svg dist/nodes/UsePdfMaker/",
-    "dev": "tsc --watch"
+    "build": "tsc && node -e \"require('fs').copyFileSync('nodes/UsePdfMaker/usepdfmaker.svg','dist/nodes/UsePdfMaker/usepdfmaker.svg')\"",
+    "dev": "tsc --watch",
+    "test": "npm run build && node --test test/node.test.js"
   },
   "n8n": {
     "n8nNodesApiVersion": 1,

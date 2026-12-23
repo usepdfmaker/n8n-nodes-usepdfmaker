@@ -4,7 +4,7 @@ This is an n8n community node for [UsePDFMaker](https://usepdfmaker.com) — a d
 
 ## Installation
 
-In your n8n instance, go to **Settings → Community Nodes** and install:
+In your n8n instance, go to **Settings → Community Nodes** and install: `n8n-nodes-usepdfmaker`
 
 ## Operations
 
