@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 ﻿import {
 	IExecuteFunctions,
 	INodeExecutionData,
@@ -12,6 +13,52 @@ const API_BASE_URL = 'https://api.usepdfmaker.com';
 
 function isPdfBuffer(buffer: Buffer): boolean {
 	return buffer.length >= 4 && buffer.subarray(0, 4).toString('ascii') === '%PDF';
+}
+
+/**
+ * Sends the file as multipart/form-data. Up to 1.0.14 it travelled as Base64 inside JSON, which
+ * the API refused above roughly 75 KB. The body is assembled here because community nodes should
+ * not carry runtime dependencies; every n8n version passes a Buffer body through unchanged.
+ */
+function fileUpload(filename: string, mimeType: string, content: Buffer): Record<string, unknown> {
+	const boundary = `----UsePDFMaker${randomBytes(16).toString('hex')}`;
+	const safe = (value: string) => value.replace(/[\r\n]/g, ' ');
+	const head =
+		`--${boundary}\r\n` +
+		`Content-Disposition: form-data; name="files"; filename="${safe(filename).replace(/"/g, '%22')}"\r\n` +
+		`Content-Type: ${safe(mimeType)}\r\n\r\n`;
+	return {
+		method: 'POST',
+		url: `${API_BASE_URL}/v1/convert`,
+		headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+		body: Buffer.concat([Buffer.from(head, 'utf-8'), content, Buffer.from(`\r\n--${boundary}--\r\n`)]),
+		encoding: 'arraybuffer',
+		returnFullResponse: true,
+	};
+}
+
+/**
+ * The API explains errors in a JSON body, but binary responses are requested, so n8n only has
+ * bytes and shows a generic text. Returns the API's own explanation when there is one.
+ */
+function apiMessage(error: unknown): string | undefined {
+	const e = error as {
+		response?: { data?: unknown; body?: unknown };
+		cause?: { response?: { data?: unknown } };
+		context?: { data?: unknown };
+	};
+	for (const raw of [e?.response?.data, e?.response?.body, e?.cause?.response?.data, e?.context?.data]) {
+		if (!raw) continue;
+		try {
+			const bytes = Buffer.isBuffer(raw) || raw instanceof ArrayBuffer;
+			const body = bytes || typeof raw === 'string' ? JSON.parse(Buffer.from(raw as ArrayBuffer).toString('utf-8')) : raw;
+			const text = (body as { message?: unknown }).message || (body as { error?: unknown }).error;
+			if (typeof text === 'string' && text) return text;
+		} catch {
+			// Not JSON: keep n8n's own message.
+		}
+	}
+	return undefined;
 }
 
 async function resolvePdfBuffer(
@@ -177,20 +224,12 @@ export class UsePdfMaker implements INodeType {
 
 				if (operation === 'htmlToPdf') {
 					const html = this.getNodeParameter('html', i) as string;
-					const base64 = Buffer.from(html, 'utf-8').toString('base64');
-					requestOptions = {
-						method: 'POST',
-						url: 'https://api.usepdfmaker.com/v1/convert',
-						headers: { 'Content-Type': 'application/json' },
-						body: { file: base64, filename: 'index.html' },
-						encoding: 'arraybuffer',
-						returnFullResponse: true,
-					};
+					requestOptions = fileUpload('index.html', 'text/html', Buffer.from(html, 'utf-8'));
 				} else if (operation === 'urlToPdf') {
 					const url = this.getNodeParameter('url', i) as string;
 					requestOptions = {
 						method: 'POST',
-						url: 'https://api.usepdfmaker.com/v1/convert',
+						url: `${API_BASE_URL}/v1/convert`,
 						headers: { 'Content-Type': 'application/json' },
 						body: { url },
 						encoding: 'arraybuffer',
@@ -200,18 +239,11 @@ export class UsePdfMaker implements INodeType {
 					const binaryPropertyName = this.getNodeParameter('binaryPropertyName', i) as string;
 					const binaryData = this.helpers.assertBinaryData(i, binaryPropertyName);
 					const fileBuffer = await this.helpers.getBinaryDataBuffer(i, binaryPropertyName);
-					const base64 = fileBuffer.toString('base64');
-					requestOptions = {
-						method: 'POST',
-						url: 'https://api.usepdfmaker.com/v1/convert',
-						headers: { 'Content-Type': 'application/json' },
-						body: {
-							file: base64,
-							filename: binaryData.fileName || 'document.docx',
-						},
-						encoding: 'arraybuffer',
-						returnFullResponse: true,
-					};
+					requestOptions = fileUpload(
+						binaryData.fileName || 'document.docx',
+						binaryData.mimeType || 'application/octet-stream',
+						fileBuffer,
+					);
 				} else {
 					throw new NodeOperationError(this.getNode(), `Unknown operation: ${operation}`);
 				}
@@ -238,20 +270,24 @@ export class UsePdfMaker implements INodeType {
 				returnData.push({
 					json: { success: true, operation },
 					binary: { [outputField]: binaryOutput },
+					pairedItem: { item: i },
 				});
-
 			} catch (error) {
 				if (this.continueOnFail()) {
 					returnData.push({
-						json: { error: (error as Error).message },
+						json: { error: apiMessage(error) ?? (error as Error).message },
 						pairedItem: { item: i },
 					});
 					continue;
 				}
 				if (error instanceof NodeOperationError) {
-throw error;
-}
-throw new NodeApiError(this.getNode(), error as JsonObject);
+					throw error;
+				}
+				const message = apiMessage(error);
+				throw new NodeApiError(this.getNode(), error as JsonObject, {
+					itemIndex: i,
+					...(message ? { message } : {}),
+				});
 			}
 		}
 
